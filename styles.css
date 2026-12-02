@@ -1,0 +1,390 @@
+/* GuildDock: servers as a dock along the bottom of the screen.
+   Colours come from the Midnight theme's variables when it's on (with fallbacks when it isn't). */
+
+/* Hiding Discord's server column and making room at the bottom are done by a small style block the
+   plugin adds itself (see applyPageStyle), not by classes on the page: Discord rewrites the page's
+   classes when its window gains or loses focus, which would undo them. */
+
+.gdock-root {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--gdock-space);
+    z-index: 1001;
+    pointer-events: none;
+    user-select: none;
+}
+.gdock-root.gdock-reserve {
+    background: var(--bg-4, #0f0a14);
+}
+
+.gdock-shelf {
+    position: absolute;
+    left: 0;
+    bottom: var(--gdock-lift);
+    height: var(--gdock-shelf-h);
+    pointer-events: auto;
+}
+
+/* The shelf: a middle and two rounded ends that slide out as the icons near them grow. They're drawn
+   as one group (opacity and shadow on the group), so where they overlap doesn't show. */
+.gdock-bg {
+    position: absolute;
+    inset: 0;
+    opacity: 0.94;
+    filter: drop-shadow(0 8px 18px rgb(0 0 0 / 0.45));
+}
+.gdock-mid,
+.gdock-cap {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: linear-gradient(180deg,
+        color-mix(in srgb, var(--bg-1, #2f2235) 92%, var(--accent-2, #e05a7a) 8%),
+        var(--bg-3, #1b1220));
+    border: 1px solid color-mix(in srgb, var(--accent-2, #e05a7a) 22%, transparent);
+}
+.gdock-mid {
+    /* under the ends all the way, so there's never a gap when they slide out */
+    left: 18px;
+    right: 18px;
+    border-left: none;
+    border-right: none;
+}
+.gdock-cap {
+    width: var(--gdock-capw);
+}
+.gdock-cap-l {
+    left: 0;
+    border-right: none;
+    border-radius: 18px 0 0 18px;
+}
+.gdock-cap-r {
+    right: 0;
+    border-left: none;
+    border-radius: 0 18px 18px 0;
+}
+
+/* where the icons live: as wide as the shelf's inside, and tall enough for magnified icons and names */
+.gdock-window {
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 0;
+    height: calc(var(--gdock-shelf-h) + var(--gdock-reachup));
+    pointer-events: none;
+}
+/* The servers that scroll: everything after the DM button and its divider (those two stay put, in the
+   window itself). It reaches a bit past both of its ends, so a magnified icon there isn't cut off; with
+   more servers than fit, the plugin fades its ends (more the further you've scrolled) and cuts off what's
+   slid out of view, so that can't be clicked. */
+.gdock-scroller {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--gdock-pin) - var(--gdock-ext));
+    right: calc(var(--gdock-ext) * -1);
+    pointer-events: none;
+}
+.gdock-track {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--gdock-ext) - var(--gdock-pin)); /* so the servers are placed from the window's start */
+    width: 0;
+}
+
+.gdock-slot {
+    position: absolute;
+    left: 0;
+    bottom: var(--gdock-pad);
+    width: var(--gdock-s);
+    height: var(--gdock-s);
+}
+.gdock-slot.gdock-k-sep {
+    width: var(--gdock-sep);
+}
+
+/* the icon: drawn at full magnified size and scaled down at rest, so it stays sharp when it grows */
+.gdock-inner {
+    position: absolute;
+    bottom: 0;
+    left: calc((var(--gdock-s) - var(--gdock-smax)) / 2);
+    width: var(--gdock-smax);
+    height: var(--gdock-smax);
+    transform-origin: 50% 100%;
+    will-change: transform;
+    pointer-events: auto;
+    cursor: pointer;
+}
+.gdock-img,
+.gdock-acr,
+.gdock-homebg,
+.gdock-folder,
+.gdock-folder-open {
+    position: absolute;
+    inset: 0;
+    border-radius: 27%;
+    overflow: hidden;
+}
+.gdock-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    -webkit-user-drag: none;
+}
+.gdock-acr {
+    display: grid;
+    place-items: center;
+    background: var(--bg-1, #2f2235);
+    color: var(--text-2, #ecd3df);
+    font-weight: 600;
+    font-family: var(--font-primary, sans-serif);
+    letter-spacing: -0.02em;
+}
+
+/* the DM button: the theme's DM icon and background when Midnight is on */
+.gdock-homebg {
+    background: var(--dms-background-color, linear-gradient(135deg, #c2334f, #4a2457 70%, #2b1c33));
+}
+.gdock-homeglyph {
+    position: absolute;
+    inset: 22%;
+    background: var(--dms-icon-color-after, #fff);
+    -webkit-mask: var(--dms-icon-svg-url, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.2 3.6c-.5.4-1.3.1-1.3-.6V16A2.5 2.5 0 0 1 4 13.5z'/%3E%3C/svg%3E")) center / contain no-repeat;
+    mask: var(--dms-icon-svg-url, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.2 3.6c-.5.4-1.3.1-1.3-.6V16A2.5 2.5 0 0 1 4 13.5z'/%3E%3C/svg%3E")) center / contain no-repeat;
+}
+
+/* folders: closed, a 2x2 preview of the servers inside; open, a folder sign */
+.gdock-folder {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 7%;
+    padding: 13%;
+    box-sizing: border-box;
+    background: color-mix(in srgb, var(--gdock-fc, var(--accent-3, #c2334f)) 30%, var(--bg-2, #241a2a));
+}
+.gdock-mini {
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 30%;
+    object-fit: cover;
+    display: grid;
+    place-items: center;
+    background: var(--bg-1, #2f2235);
+    color: var(--text-2, #ecd3df);
+    font: 600 calc(var(--gdock-smax) * 0.13) / 1 var(--font-primary, sans-serif);
+    overflow: hidden;
+}
+.gdock-folder-open {
+    display: grid;
+    place-items: center;
+    background: color-mix(in srgb, var(--gdock-fc, var(--accent-3, #c2334f)) 22%, var(--bg-2, #241a2a));
+    color: var(--gdock-fc, var(--accent-1, #f08aa2));
+}
+.gdock-folder-open svg {
+    width: 52%;
+    height: 52%;
+}
+
+/* divider after the DM button and after an open folder's servers */
+.gdock-line {
+    position: absolute;
+    left: 50%;
+    top: 14%;
+    bottom: 14%;
+    width: 1px;
+    margin-left: -0.5px;
+    background: color-mix(in srgb, var(--text-4, #8a6b84) 55%, transparent);
+}
+
+/* dots: unread (dim) and the one you're in (bright), like the Dock's "open app" dots */
+.gdock-dot {
+    position: absolute;
+    left: 50%;
+    bottom: calc(var(--gdock-pad) * -1 + 2px);
+    width: 4px;
+    height: 4px;
+    margin-left: -2px;
+    border-radius: 50%;
+    background: var(--text-3, #c3a9bd);
+    opacity: 0;
+}
+.gdock-slot[data-state="unread"] > .gdock-dot {
+    opacity: 0.75;
+}
+.gdock-slot[data-state="selected"] > .gdock-dot {
+    width: 6px;
+    height: 6px;
+    margin-left: -3px;
+    bottom: calc(var(--gdock-pad) * -1 + 1px);
+    background: var(--text-1, #fbeef3);
+    box-shadow: 0 0 6px color-mix(in srgb, var(--accent-2, #e05a7a) 80%, transparent);
+    opacity: 1;
+}
+
+/* mention count, drawn at magnified scale like the icon */
+.gdock-badge {
+    position: absolute;
+    top: calc(var(--gdock-m) * -3px);
+    right: calc(var(--gdock-m) * -3px);
+    min-width: calc(var(--gdock-m) * 16px);
+    height: calc(var(--gdock-m) * 16px);
+    padding: 0 calc(var(--gdock-m) * 4px);
+    box-sizing: border-box;
+    border-radius: calc(var(--gdock-m) * 8px);
+    background: var(--red-2, #e23d55);
+    color: #fff;
+    font: 700 calc(var(--gdock-m) * 11px) / calc(var(--gdock-m) * 16px) var(--font-primary, sans-serif);
+    text-align: center;
+    box-shadow: 0 0 0 calc(var(--gdock-m) * 2.5px) var(--bg-3, #1b1220);
+}
+
+/* the name above the server under the mouse */
+.gdock-label {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    padding: 5px 11px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--bg-2, #241a2a) 94%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-2, #e05a7a) 25%, transparent);
+    color: var(--text-1, #fbeef3);
+    font: 600 13px / 1.25 var(--font-primary, sans-serif);
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s ease;
+    box-shadow: 0 6px 16px rgb(0 0 0 / 0.4);
+}
+.gdock-label.gdock-show {
+    opacity: 1;
+}
+
+/* ------------------------------------------------------------------
+   Down the left side (setting "Where the dock sits": Left). The same pieces turned on their side: the
+   dock runs top to bottom, icons grow to the right, names show to their right, and the dots become
+   Discord-style pills on the left edge.
+   ------------------------------------------------------------------ */
+
+.gdock-root.gdock-v {
+    right: auto;
+    top: 0;
+    width: var(--gdock-space);
+    height: auto;
+}
+.gdock-v .gdock-shelf {
+    left: var(--gdock-lift);
+    top: 0;
+    bottom: auto;
+    width: var(--gdock-shelf-h);
+    height: 0;
+}
+.gdock-v .gdock-mid {
+    left: 0;
+    right: 0;
+    top: 18px;
+    bottom: 18px;
+    border: 1px solid color-mix(in srgb, var(--accent-2, #e05a7a) 22%, transparent);
+    border-top: none;
+    border-bottom: none;
+}
+.gdock-v .gdock-cap {
+    left: 0;
+    right: 0;
+    width: auto;
+    height: var(--gdock-capw);
+    border: 1px solid color-mix(in srgb, var(--accent-2, #e05a7a) 22%, transparent);
+}
+.gdock-v .gdock-cap-l {
+    top: 0;
+    bottom: auto;
+    border-bottom: none;
+    border-radius: 18px 18px 0 0;
+}
+.gdock-v .gdock-cap-r {
+    top: auto;
+    bottom: 0;
+    border-top: none;
+    border-radius: 0 0 18px 18px;
+}
+.gdock-v .gdock-mid,
+.gdock-v .gdock-cap {
+    background: linear-gradient(90deg,
+        var(--bg-3, #1b1220),
+        color-mix(in srgb, var(--bg-1, #2f2235) 92%, var(--accent-2, #e05a7a) 8%));
+}
+
+.gdock-v .gdock-window {
+    left: 0;
+    right: auto;
+    top: 10px;
+    bottom: 10px;
+    width: calc(var(--gdock-shelf-h) + var(--gdock-reachup));
+    height: auto;
+}
+.gdock-v .gdock-scroller {
+    left: 0;
+    right: 0;
+    top: calc(var(--gdock-pin) - var(--gdock-ext));
+    bottom: calc(var(--gdock-ext) * -1);
+}
+.gdock-v .gdock-track {
+    left: 0;
+    right: 0;
+    top: calc(var(--gdock-ext) - var(--gdock-pin));
+    bottom: auto;
+    width: auto;
+    height: 0;
+}
+
+.gdock-v .gdock-slot {
+    left: var(--gdock-pad);
+    top: 0;
+    bottom: auto;
+}
+.gdock-v .gdock-slot.gdock-k-sep {
+    width: var(--gdock-s);
+    height: var(--gdock-sep);
+}
+.gdock-v .gdock-inner {
+    left: 0;
+    top: calc((var(--gdock-s) - var(--gdock-smax)) / 2);
+    bottom: auto;
+    transform-origin: 0% 50%;
+}
+.gdock-v .gdock-line {
+    left: 14%;
+    right: 14%;
+    top: 50%;
+    bottom: auto;
+    width: auto;
+    height: 1px;
+    margin-left: 0;
+    margin-top: -0.5px;
+}
+
+/* pills at the left edge, like Discord's own: short for unread, tall for the one you're in */
+.gdock-v .gdock-dot,
+.gdock-v .gdock-slot[data-state="selected"] > .gdock-dot {
+    left: calc(var(--gdock-pad) * -1);
+    bottom: auto;
+    top: 50%;
+    width: 4px;
+    height: 8px;
+    margin: -4px 0 0 0;
+    border-radius: 0 4px 4px 0;
+}
+.gdock-v .gdock-slot[data-state="selected"] > .gdock-dot {
+    height: 22px;
+    margin-top: -11px;
+}
+
+.gdock-v .gdock-label {
+    top: 0;
+    bottom: auto;
+}
