@@ -388,3 +388,17 @@
     top: 0;
     bottom: auto;
 }
+
+/* dragging a server or folder to move it */
+.gdock-root.gdock-dragmode .gdock-inner {
+    cursor: grabbing;
+}
+.gdock-slot.gdock-dragging {
+    z-index: 10;
+}
+.gdock-slot.gdock-dragging > .gdock-inner {
+    filter: drop-shadow(0 8px 14px rgb(0 0 0 / 0.5));
+}
+.gdock-slot.gdock-dragging > .gdock-dot {
+    visibility: hidden;
+}

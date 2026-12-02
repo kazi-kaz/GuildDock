@@ -7,6 +7,8 @@
  *  - Click a server to open it (back to the channel you were last in). Click a folder to open it in
  *    the dock (its servers slide out next to it); click it again to close it.
  *  - Right-click a server for Discord's usual server menu.
+ *  - Drag servers and folders to move them (into and out of folders too); the order is saved to your
+ *    Discord settings like moving them in Discord's own list.
  *  - More servers than fit: the DM button stays put and the servers scroll, one per mouse-wheel notch
  *    (a trackpad settles on the nearest server).
  *  - Unread servers and the one you're in are marked (dots at the bottom, pills on the left); red
@@ -19,7 +21,8 @@
 
 import { definePluginSettings } from "@api/Settings";
 import definePlugin, { makeRange, OptionType } from "@utils/types";
-import { GuildReadStateStore, GuildStore, IconUtils, NavigationRouter, SelectedChannelStore, SelectedGuildStore, SortedGuildStore } from "@webpack/common";
+import { findByPropsLazy } from "@webpack";
+import { GuildReadStateStore, GuildStore, IconUtils, NavigationRouter, SelectedChannelStore, SelectedGuildStore, SortedGuildStore, UserSettingsActionCreators } from "@webpack/common";
 
 import managedStyle from "./styles.css?managed";
 
@@ -217,19 +220,32 @@ function scrub(el: HTMLElement, frames: Keyframe[]) {
 
 interface Want { key: string; kind: Kind; id: string; folder?: number; }
 
+// Your servers and folders in order, as Discord keeps them.
+type Node = { kind: "guild"; id: string; } | { kind: "folder"; id: number; guildIds: string[]; };
+function storeTree(): Node[] {
+    const out: Node[] = [];
+    for (const f of SortedGuildStore.getGuildFolders?.() ?? []) {
+        if (f.folderId == null) for (const id of f.guildIds ?? []) out.push({ kind: "guild", id });
+        else out.push({ kind: "folder", id: f.folderId, guildIds: [...(f.guildIds ?? [])] });
+    }
+    return out;
+}
+// While you're dragging (and until Discord has the new order), the dock shows this order instead.
+let previewTree: Node[] | null = null;
+
 function wanted(): Want[] {
     const out: Want[] = [{ key: "home", kind: "home", id: "home" }, { key: "sep:home", kind: "sep", id: "home" }];
-    for (const f of SortedGuildStore.getGuildFolders?.() ?? []) {
-        const ids = (f.guildIds ?? []).filter(id => GuildStore.getGuild(id));
-        if (f.folderId == null) {
-            for (const id of ids) out.push({ key: `g:${id}`, kind: "guild", id });
+    for (const n of previewTree ?? storeTree()) {
+        if (n.kind === "guild") {
+            if (GuildStore.getGuild(n.id)) out.push({ key: `g:${n.id}`, kind: "guild", id: n.id });
             continue;
         }
+        const ids = n.guildIds.filter(id => GuildStore.getGuild(id));
         if (!ids.length) continue;
-        out.push({ key: `f:${f.folderId}`, kind: "folder", id: String(f.folderId) });
-        if (!openFolders.has(f.folderId)) continue;
-        for (const id of ids) out.push({ key: `g:${id}`, kind: "guild", id, folder: f.folderId });
-        out.push({ key: `sep:${f.folderId}`, kind: "sep", id: String(f.folderId) });
+        out.push({ key: `f:${n.id}`, kind: "folder", id: String(n.id) });
+        if (!openFolders.has(n.id)) continue;
+        for (const id of ids) out.push({ key: `g:${id}`, kind: "guild", id, folder: n.id });
+        out.push({ key: `sep:${n.id}`, kind: "sep", id: String(n.id) });
     }
     return out;
 }
@@ -361,7 +377,7 @@ function rebuild(first = false) {
     }
     const now = performance.now();
     for (const [key, e] of byKey) {
-        if (seen.has(key)) continue;
+        if (seen.has(key) || (drag?.active && e === drag.e)) continue; // (the dragged one stays while held)
         byKey.delete(key);
         // slide into its folder (if that's still there) and fade out
         const host = e.folder != null ? byKey.get(`f:${e.folder}`) : undefined;
@@ -391,6 +407,7 @@ function rebuild(first = false) {
     }
     for (const e of entries) {
         const to = places.get(e)!;
+        if (drag?.active && e === drag.e) continue; // follows the mouse
         if (created.has(e) && !first) {
             // new: out of its folder, or just fade in where it belongs
             const host = e.folder != null ? entries.find(h => h.key === `f:${e.folder}`) : undefined;
@@ -463,6 +480,9 @@ const winLeftAt = (now: number) => shelfLeftAt(now) + PAD_X;
 
 function relayout(full: boolean, instant = false) {
     if (!root) return;
+    // while dragging, the shelf keeps its size and place (so it doesn't shift under the mouse as the
+    // preview gains or loses a slot); it settles when you let go
+    if (drag?.active && !full) { kick(); return; }
     if (full || !vw) { vw = window.innerWidth; vh = window.innerHeight; instant = true; }
     const room = V ? vh : vw; // the screen's length along the dock
     const maxW = Math.max(S * 3, (room * settings.store.maxWidth) / 100 - 2 * PAD_X);
@@ -575,7 +595,12 @@ function onPointerMove(e: PointerEvent) {
             if (!over) hideTimer = window.setTimeout(() => setShown(false), 500);
         }
     }
-    if (over) {
+    if (drag && e.pointerId === drag.pid && !drag.active) {
+        const across = V ? e.clientX : e.clientY;
+        if (Math.abs(lastClientX - drag.start) > 6 || Math.abs(across - drag.startAcross) > 6) startDrag();
+    }
+    if (drag?.active) drag.across = V ? e.clientX : vh - e.clientY;
+    if (over || drag?.active) {
         const was = hover;
         hover = true;
         mouseX = lastClientX - winLeftAt(performance.now());
@@ -643,6 +668,7 @@ const entryOf = (t: EventTarget | null) => {
 };
 
 function onClick(ev: MouseEvent) {
+    if (suppressClick) { suppressClick = false; ev.preventDefault(); return; } // the end of a drag
     const e = entryOf(ev.target);
     if (!e || ev.button !== 0) return;
     ev.preventDefault();
@@ -659,6 +685,206 @@ function onClick(ev: MouseEvent) {
     }
     if (e.kind === "home") open(null);
     else if (e.kind === "guild") open(e.id);
+}
+
+/* ---------------- moving servers by dragging ---------------- */
+
+interface Drag {
+    e: Entry;
+    pid: number;
+    start: number;        // where the press was, along the dock (screen px)
+    startAcross: number;
+    across: number;       // how far from the screen's edge the mouse is now
+    active: boolean;      // moved far enough to be a drag (not a click)
+    src: Node[];          // the order when it started
+    spot: string;         // where it would land (to redo the preview only when that changes)
+}
+let drag: Drag | null = null;
+let suppressClick = false, pendingTimer = 0;
+const UserSettingsDelay = findByPropsLazy("INFREQUENT_USER_ACTION");
+
+function onPointerDown(ev: PointerEvent) {
+    if (ev.button !== 0 || !root || drag) return;
+    const e = entryOf(ev.target);
+    if (!e || e.pinned || e.kind === "sep" || leaving.has(e)) return;
+    const along = V ? ev.clientY : ev.clientX, across = V ? ev.clientX : ev.clientY;
+    drag = { e, pid: ev.pointerId, start: along, startAcross: across, across: 0, active: false, src: storeTree(), spot: "" };
+}
+
+function startDrag() {
+    if (!drag || !root) return;
+    const { e } = drag;
+    drag.active = true;
+    clearTimeout(snapTimer);
+    // a folder travels closed
+    if (e.kind === "folder" && openFolders.delete(Number(e.id))) rebuild();
+    try { e.inner.setPointerCapture(drag.pid); } catch { }
+    // lift it out of the scrolling part (so its fades and cut-offs don't apply to it) into the window
+    const now = performance.now();
+    const x = visualX(e, now) - scroll;
+    e.base?.cancel();
+    e.base = undefined;
+    win.appendChild(e.el);
+    e.el.style.transform = along(x);
+    e.g = { from: x, to: x, start: 0, dur: 1 };
+    e.el.classList.add("gdock-dragging");
+    root.classList.add("gdock-dragmode");
+    document.addEventListener("keydown", onDragKey, true);
+    kick();
+}
+
+// Where the dragged one would land if dropped now, from the mouse's place along the dock: as a spot
+// in the order of everything else (and, for a server over the middle of a closed folder, into it).
+function dropTree(): { tree: Node[]; spot: string; } {
+    const d = drag!;
+    const moving = d.e;
+    const rest = entries.filter(x => x !== moving && !x.pinned);
+    // The spot is the gap nearest the mouse, counting places as they'd be without the dragged one (so
+    // they don't move as the preview shuffles): past an item's end (and half the gap after it) is after it.
+    let x = S + GAP + SEP_W + GAP;
+    let k = 0, combine: number | null = null;
+    for (const r of rest) {
+        // a server held over the middle of a closed folder goes into it (measured where the folder sits
+        // while it's being dropped into, so it slides under the icon and stays there)
+        if (moving.kind === "guild" && r.kind === "folder" && !openFolders.has(Number(r.id)) && Math.abs(mouseX - (x + r.w / 2 - scroll)) < S * 0.3) combine = Number(r.id);
+        if (x + r.w + GAP / 2 - scroll < mouseX) k++;
+        x += r.w + GAP;
+    }
+    const tree: Node[] = d.src.map(n => (n.kind === "folder" ? { ...n, guildIds: [...n.guildIds] } : { ...n }));
+    // take it out of where it was
+    if (moving.kind === "guild") {
+        for (let i = 0; i < tree.length; i++) {
+            const n = tree[i];
+            if (n.kind === "guild" && n.id === moving.id) { tree.splice(i, 1); break; }
+            if (n.kind === "folder" && n.guildIds.includes(moving.id)) { n.guildIds.splice(n.guildIds.indexOf(moving.id), 1); break; }
+        }
+    } else {
+        const i = tree.findIndex(n => n.kind === "folder" && String(n.id) === moving.id);
+        if (i >= 0) tree.splice(i, 1);
+    }
+    const node: Node = moving.kind === "guild" ? { kind: "guild", id: moving.id } : d.src.find(n => n.kind === "folder" && String(n.id) === moving.id)!;
+    const folderNode = (id: number) => tree.find(n => n.kind === "folder" && n.id === id) as Extract<Node, { kind: "folder"; }> | undefined;
+    const topIndex = (r: Entry) => tree.findIndex(n => (r.kind === "folder" ? n.kind === "folder" && String(n.id) === r.id
+        : r.kind === "sep" ? n.kind === "folder" && String(n.id) === r.id
+            : r.folder != null ? n.kind === "folder" && n.id === r.folder : n.kind === "guild" && n.id === r.id));
+    if (combine != null && moving.kind === "guild") {
+        folderNode(combine)?.guildIds.push(moving.id);
+        return { tree, spot: `c${combine}` };
+    }
+    const prev = rest[k - 1], next = rest[k];
+    if (moving.kind === "guild") {
+        // into an open folder: between its servers, right after its icon, or just before its divider
+        let into: { f: number; at: number; } | null = null;
+        if (next?.kind === "guild" && next.folder != null) {
+            const f = folderNode(next.folder);
+            if (f) into = { f: next.folder, at: f.guildIds.indexOf(next.id) };
+        } else if (next?.kind === "sep") {
+            const f = folderNode(Number(next.id));
+            if (f) into = { f: f.id, at: f.guildIds.length };
+        } else if (prev?.kind === "folder" && openFolders.has(Number(prev.id))) {
+            into = { f: Number(prev.id), at: 0 };
+        }
+        if (into) {
+            folderNode(into.f)!.guildIds.splice(Math.max(0, into.at), 0, moving.id);
+            return { tree, spot: `f${into.f}:${into.at}` };
+        }
+    }
+    // in the main row: before the next thing's place there (inside an open folder: after that folder)
+    let at = tree.length;
+    if (next) {
+        const t = topIndex(next);
+        at = t < 0 ? tree.length : (next.kind === "guild" && next.folder != null) || next.kind === "sep" ? t + 1 : t;
+    }
+    tree.splice(at, 0, node);
+    return { tree, spot: `r${at}` };
+}
+
+function updateDrop() {
+    if (!drag?.active) return;
+    const { tree, spot } = dropTree();
+    if (spot === drag.spot) return;
+    drag.spot = spot;
+    previewTree = tree;
+    rebuild();
+}
+
+function onPointerUp(ev: PointerEvent) {
+    if (!drag || ev.pointerId !== drag.pid) return;
+    if (!drag.active) { drag = null; return; } // a click
+    // let go far from the dock: cancel
+    finishDrag(drag.across <= LIFT + shelfH + S * (MAG - 1) + 120);
+}
+const onPointerCancel = (ev: PointerEvent) => { if (drag && ev.pointerId === drag.pid) { if (drag.active) finishDrag(false); else drag = null; } };
+function onDragKey(ev: KeyboardEvent) {
+    if (ev.key === "Escape" && drag?.active) { ev.stopPropagation(); ev.preventDefault(); finishDrag(false); }
+}
+
+function finishDrag(commit: boolean) {
+    const d = drag;
+    if (!d || !root) return;
+    drag = null;
+    document.removeEventListener("keydown", onDragKey, true);
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 0);
+    const { e } = d;
+    e.el.classList.remove("gdock-dragging");
+    root.classList.remove("gdock-dragmode");
+    // back into the scrolling part, from where it is now
+    const x = e.g.to + scroll;
+    track.appendChild(e.el);
+    e.el.style.removeProperty("transform");
+    glide(e, x, x, performance.now(), false);
+    const changed = commit && previewTree && JSON.stringify(previewTree) !== JSON.stringify(d.src);
+    if (changed && saveOrder(previewTree!)) {
+        // keep showing the new order until Discord's list catches up
+        clearTimeout(pendingTimer);
+        pendingTimer = window.setTimeout(() => { previewTree = null; rebuild(); }, 4000);
+    } else {
+        previewTree = null;
+    }
+    rebuild();
+    if (overflow) { scrollTarget = nearestStop(scrollTarget); kick(); }
+}
+
+// Saves the order to your Discord settings (where Discord keeps it, synced to your other devices), the
+// same as moving servers in Discord's own list. Only reorders what's there: it won't save anything
+// that would leave out a server you have.
+function saveOrder(tree: Node[]) {
+    try {
+        const delay = UserSettingsDelay?.INFREQUENT_USER_ACTION;
+        UserSettingsActionCreators.PreloadedUserSettingsActionCreators.updateAsync("guildFolders", (s: any) => {
+            const folders: any[] = s.folders ?? [];
+            const sample = folders.find(f => f.guildIds?.length)?.guildIds[0];
+            const asId = (id: string) => (typeof sample === "bigint" ? BigInt(id) : id);
+            const byFolder = new Map<string, any>(), byGuild = new Map<string, any>();
+            for (const f of folders) {
+                const fid = f.id?.value;
+                if (fid != null) byFolder.set(String(fid), f);
+                else if (f.guildIds?.length === 1) byGuild.set(String(f.guildIds[0]), f);
+            }
+            const template = folders.find(f => f.id?.value == null);
+            const out: any[] = [];
+            for (const n of tree) {
+                if (n.kind === "guild") {
+                    const f = byGuild.get(n.id) ?? (template ? { ...template } : {});
+                    f.guildIds = [asId(n.id)];
+                    out.push(f);
+                } else {
+                    const f = byFolder.get(String(n.id));
+                    if (!f) return false; // a folder Discord doesn't know: leave everything as it was
+                    f.guildIds = n.guildIds.map(asId);
+                    if (f.guildIds.length) out.push(f);
+                }
+            }
+            const after = new Set(out.flatMap(f => f.guildIds.map(String)));
+            for (const f of folders) for (const g of f.guildIds ?? []) if (!after.has(String(g))) return false;
+            s.folders = out;
+        }, delay);
+        return true;
+    } catch (err) {
+        console.error("[GuildDock] couldn't save the new server order", err);
+        return false;
+    }
 }
 
 // Opens a server like clicking its icon in Discord's column (back to the channel you were last in).
@@ -735,6 +961,7 @@ const virtC = (e: Entry) => e.v - (e.pinned ? 0 : scroll);
 function toVirtual(x: number, now: number) {
     let pr = NaN, pv = NaN;
     for (const e of entries) {
+        if (drag?.active && e === drag.e) continue; // held at the mouse, not in its place
         const r = realC(e, now);
         if (!e.pinned && r < PIN) continue; // scrolled out of view
         const v = virtC(e);
@@ -758,6 +985,11 @@ function frame(now: number) {
     const ampWant = hover ? 1 : 0;
     amp += (ampWant - amp) * (1 - Math.exp(-dt * (hover ? 16 : 11)));
     if (Math.abs(ampWant - amp) < 0.004) amp = ampWant;
+    // dragging near either end of a dock that scrolls: slide along
+    if (drag?.active && overflow) {
+        if (mouseX > winW - 36) scrollTarget = Math.min(contentW - winW, scrollTarget + 420 * dt);
+        else if (mouseX < PIN + 36) scrollTarget = Math.max(0, scrollTarget - 420 * dt);
+    }
     // sliding along (more servers than fit)
     scroll += (scrollTarget - scroll) * (1 - Math.exp(-dt * 14));
     if (Math.abs(scrollTarget - scroll) < 0.2) scroll = scrollTarget;
@@ -784,6 +1016,7 @@ function frame(now: number) {
     let near: Entry | null = null, nearD = Infinity;
     for (const e of entries) {
         if (now < e.g.start + e.g.dur) gliding = true;
+        if (drag?.active && e === drag.e) continue; // placed below
         const c = realC(e, now); // its centre, in the dock's window
         const u = (virtC(e) - cx) / W;
         const t = timeFor(u, amp);
@@ -797,6 +1030,17 @@ function frame(now: number) {
         }
     }
 
+    // the one being dragged: at the mouse (it's in the window, not the scrolling part), full size. (Not
+    // always in the list: held over a folder, it's already "in" the folder.)
+    if (drag?.active) {
+        const e = drag.e;
+        const x = clamp(mouseX, PIN + e.w / 2, winW - e.w / 2) - e.w / 2;
+        if (Math.abs(x - e.g.to) > 0.1) { e.g = { from: x, to: x, start: 0, dur: 1 }; e.el.style.transform = along(x); }
+        const t = timeFor(0, amp);
+        if (t !== e.t) { e.t = t; e.a!.currentTime = t; }
+        if (e.da && t !== e.dt) { e.dt = t; e.da.currentTime = t; }
+    }
+
     // the shelf's ends stretch with the outermost icons (when scrolled, only at the end you're at)
     if (first && last) {
         const tl = overflow && scroll > 1 && !first.pinned ? 0 : timeFor((virtC(first) - cx) / W, amp);
@@ -808,7 +1052,8 @@ function frame(now: number) {
     }
 
     // the name next to the server under the mouse (above it at the bottom, to its right on the left)
-    const wantLabel = settings.store.names && hover && near && nearD < (near.w + GAP) * 0.5 * scaleAt(0, amp) + A * 0.3 && amp > 0.5;
+    if (drag?.active) updateDrop();
+    const wantLabel = !drag?.active && settings.store.names && hover && near && nearD < (near.w + GAP) * 0.5 * scaleAt(0, amp) + A * 0.3 && amp > 0.5;
     if (wantLabel && near) {
         if (labelFor !== near) { labelFor = near; label.textContent = nameOf(near); }
         const c = realC(near, now);
@@ -821,7 +1066,7 @@ function frame(now: number) {
         if (!labelOn) { labelOn = true; label.classList.add("gdock-show"); }
     } else if (labelOn) { labelOn = false; label.classList.remove("gdock-show"); }
 
-    const busy = amp !== ampWant || (hover && cx !== mouseV) || scroll !== scrollTarget || gliding;
+    const busy = amp !== ampWant || (hover && cx !== mouseV) || scroll !== scrollTarget || gliding || !!drag?.active;
     if (busy) raf = requestAnimationFrame(frame);
 }
 
@@ -910,6 +1155,9 @@ function create() {
     capLT = capRT = 0;
 
     root.addEventListener("click", onClick);
+    root.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("pointerup", onPointerUp, true);
+    document.addEventListener("pointercancel", onPointerCancel, true);
     root.addEventListener("contextmenu", onContextMenu);
     root.addEventListener("wheel", onWheel, { passive: false });
     document.addEventListener("pointermove", onPointerMove, { passive: true });
@@ -928,7 +1176,14 @@ function destroy() {
     raf = 0;
     clearTimeout(hideTimer);
     clearTimeout(snapTimer);
+    if (drag?.active) finishDrag(false);
+    drag = null;
+    previewTree = null;
+    clearTimeout(pendingTimer);
     root.removeEventListener("click", onClick);
+    root.removeEventListener("pointerdown", onPointerDown);
+    document.removeEventListener("pointerup", onPointerUp, true);
+    document.removeEventListener("pointercancel", onPointerCancel, true);
     root.removeEventListener("contextmenu", onContextMenu);
     root.removeEventListener("wheel", onWheel);
     document.removeEventListener("pointermove", onPointerMove);
@@ -949,6 +1204,11 @@ function restart() {
 }
 
 const onStoresChange = () => queueRebuild();
+const onOrderChange = () => {
+    // Discord's list of servers changed (a saved order arriving, or anything else): show it as it is now
+    if (previewTree && !drag?.active) { previewTree = null; clearTimeout(pendingTimer); }
+    queueRebuild();
+};
 
 export default definePlugin({
     name: "GuildDock",
@@ -961,14 +1221,14 @@ export default definePlugin({
         create();
         SelectedGuildStore.addChangeListener(onSelect);
         GuildReadStateStore.addChangeListener(queueStates);
-        SortedGuildStore.addChangeListener(onStoresChange);
+        SortedGuildStore.addChangeListener(onOrderChange);
         GuildStore.addChangeListener(onStoresChange);
     },
 
     stop() {
         SelectedGuildStore.removeChangeListener(onSelect);
         GuildReadStateStore.removeChangeListener(queueStates);
-        SortedGuildStore.removeChangeListener(onStoresChange);
+        SortedGuildStore.removeChangeListener(onOrderChange);
         GuildStore.removeChangeListener(onStoresChange);
         destroy();
         openFolders.clear();
